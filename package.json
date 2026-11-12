@@ -1,0 +1,48 @@
+{
+  "name": "@aiif/claude-token-usage",
+  "version": "0.1.0",
+  "description": "Claude Code plugin: live token/context statusline and SessionEnd token breakdown for Windows, WSL2 Ubuntu and macOS.",
+  "license": "MIT",
+  "author": "aiif",
+  "type": "commonjs",
+  "main": "src/usage-lib.js",
+  "bin": {
+    "claude-token-usage": "bin/claude-token-usage.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "hooks",
+    "commands",
+    ".claude-plugin",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test",
+    "pack:check": "npm pack --dry-run"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aiif/claude-token-usage.git"
+  },
+  "homepage": "https://github.com/aiif/claude-token-usage#readme",
+  "bugs": {
+    "url": "https://github.com/aiif/claude-token-usage/issues"
+  },
+  "keywords": [
+    "claude-code",
+    "claude",
+    "plugin",
+    "statusline",
+    "tokens",
+    "usage",
+    "aiif"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "aiif",
+  "description": "aiif Claude Code plugins",
+  "owner": {
+    "name": "aiif",
+    "url": "https://github.com/aiif"
+  },
+  "plugins": [
+    {
+      "name": "token-usage",
+      "description": "Live token/context statusline and SessionEnd token breakdown for Claude Code, with main-vs-subagent accounting.",
+      "author": {
+        "name": "aiif"
+      },
+      "category": "productivity",
+      "source": "./"
+    }
+  ]
+}

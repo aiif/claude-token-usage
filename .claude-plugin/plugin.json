@@ -1,0 +1,19 @@
+{
+  "name": "token-usage",
+  "version": "0.1.0",
+  "description": "Live token/context statusline and SessionEnd token breakdown for Claude Code, with main-vs-subagent accounting.",
+  "author": {
+    "name": "aiif",
+    "url": "https://github.com/aiif"
+  },
+  "homepage": "https://github.com/aiif/claude-token-usage#readme",
+  "repository": "https://github.com/aiif/claude-token-usage",
+  "license": "MIT",
+  "keywords": [
+    "claude-code",
+    "statusline",
+    "tokens",
+    "usage",
+    "subagents"
+  ]
+}
