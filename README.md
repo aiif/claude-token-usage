@@ -3,7 +3,7 @@
 Claude Code plugin: a live **token / context statusline** plus a **SessionEnd token breakdown**, with main-vs-subagent accounting. Works on **Windows, WSL2 Ubuntu and macOS**.
 
 ```text
-ctx 19% | in 1.1M 1.1% | out 790k 0.8% | cache 102.9M 98.2% | total 104.8M | $34.37
+ctx 19% | in 1.1M 1.1% | out 790k 0.8% | cache 102.9M 98.2% | total 104.8M | $0.95
 ```
 
 At session end:
@@ -99,7 +99,20 @@ Do **not** use both the npm `install` and the plugin marketplace install unless 
 - `cache` is cache-read input; it usually dominates the total and is much cheaper than fresh input/output.
 - `ctx` is the context-window percentage reported by Claude Code.
 - `sub` is sidechain usage (subagents). A subagent's tokens are still billed; the advantage is not occupying the main context. Use `sub` to judge whether delegation paid off.
-- The cost shown (`$...`) is Claude Code's own estimate from its pricing table.
+- The cost shown (`$...`) is computed by this plugin from the transcript at the provider's official list price when the model is known (DeepSeek today), and falls back to Claude Code's own estimate for models without a price row.
+- Claude Code writes one transcript entry per streamed content block (thinking, text, tool_use), and each entry repeats the same `message.usage`. The parser groups entries by message id, so one API response is counted — and billed — once.
+
+### Pricing
+
+Built-in USD list prices (per 1M tokens), from
+<https://api-docs.deepseek.com/quick_start/pricing>:
+
+| Model | Input cache hit | Input cache miss | Output |
+|---|---:|---:|---:|
+| DeepSeek-V4.1 Flash (`deepseek-v4.1-flash`, `deepseek-flash`) | $0.003 / $0.006 | $0.150 / $0.300 | $0.600 / $1.200 |
+| DeepSeek-V4 Pro (`deepseek-v4-pro`) | $0.022 / $0.044 | $0.660 / $1.320 | $1.980 / $3.960 |
+
+Peak is Monday–Friday 01:00–04:00 and 06:00–10:00 UTC (09:00–12:00 and 14:00–18:00 Beijing), excluding Chinese public holidays; all other times are off-peak at half price. Holidays are not modelled — the holiday calendar is absent, so those requests are priced at peak (a slight over-estimate). DeepSeek has no separate cache-write fee, so cache writes are priced at the cache-miss input rate.
 
 ## Uninstall
 

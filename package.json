@@ -1,6 +1,6 @@
 {
   "name": "@aiif/claude-token-usage",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Claude Code plugin: live token/context statusline and SessionEnd token breakdown for Windows, WSL2 Ubuntu and macOS.",
   "license": "MIT",
   "author": "aiif",

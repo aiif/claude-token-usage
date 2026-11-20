@@ -69,6 +69,73 @@ test('parseTranscript sums categories, requests, sidechain and timestamps', () =
   assert.equal(r.lastTs, '2026-11-12T01:01:00.000Z');
 });
 
+test('parseTranscript counts one API response once when content blocks repeat its usage', () => {
+  const dir = tempDir();
+  const usage = {
+    input_tokens: 1000,
+    output_tokens: 100,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 0,
+  };
+  const file = transcriptFile(dir, [
+    {
+      type: 'assistant',
+      timestamp: '2026-11-16T02:00:00.000Z', // Monday, peak window
+      message: { id: 'msg_same', model: 'deepseek-v4.1-flash', usage },
+    },
+    {
+      type: 'assistant',
+      timestamp: '2026-11-16T02:00:01.000Z',
+      message: { id: 'msg_same', model: 'deepseek-v4.1-flash', usage },
+    },
+  ]);
+  const r = lib.parseTranscript(file);
+  assert.equal(r.requests, 1);
+  assert.deepEqual(r.totals, {
+    input_tokens: 1000,
+    output_tokens: 100,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 0,
+  });
+  // 1000 * $0.30 + 100 * $1.20 per Mtok, at peak.
+  assert.ok(Math.abs(r.costUsd - 0.00042) < 1e-12);
+  assert.equal(r.costCovered, true);
+});
+
+test('DeepSeek Flash off-peak is half price and legacy ids are priced', () => {
+  const dir = tempDir();
+  const file = transcriptFile(dir, [
+    {
+      type: 'assistant',
+      timestamp: '2026-11-14T02:00:00.000Z', // Saturday: always off-peak
+      message: {
+        id: 'msg_offpeak',
+        model: 'deepseek-v4.1-flash-1017',
+        usage: {
+          input_tokens: 1000,
+          output_tokens: 100,
+          cache_creation_input_tokens: 0,
+          cache_read_input_tokens: 0,
+        },
+      },
+    },
+  ]);
+  const r = lib.parseTranscript(file);
+  assert.ok(Math.abs(r.costUsd - 0.00021) < 1e-12);
+  assert.equal(lib.pricingFor('deepseek-flash').name, 'DeepSeek Flash');
+  assert.equal(lib.pricingFor('deepseek-v4-flash').name, 'DeepSeek Flash');
+});
+
+test('pricing lookup and peak windows', () => {
+  assert.equal(lib.pricingFor('deepseek-v4.1-flash').name, 'DeepSeek-V4.1 Flash');
+  assert.equal(lib.pricingFor('deepseek-v4-pro').name, 'DeepSeek-V4 Pro');
+  assert.equal(lib.pricingFor('claude-sonnet-5-5'), null);
+  assert.equal(lib.isPeakTime('2026-11-16T02:00:00Z'), true); // Monday 02:00 UTC
+  assert.equal(lib.isPeakTime('2026-11-16T05:00:00Z'), false); // gap
+  assert.equal(lib.isPeakTime('2026-11-16T07:00:00Z'), true); // Monday 07:00 UTC
+  assert.equal(lib.isPeakTime('2026-11-14T02:00:00Z'), false); // Saturday
+});
+
 test('formatStatus prints context and in/out/cache percentages', () => {
   const dir = tempDir();
   const file = transcriptFile(dir, sampleEntries());

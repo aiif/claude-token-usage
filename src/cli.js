@@ -99,6 +99,7 @@ function cmdStatus(opts) {
       `最近一次: ${s.last.end_time} | total ${lib.fmt(s.last.total_tokens)}` +
         ` | in ${lib.fmt(t.input_tokens)} / out ${lib.fmt(t.output_tokens)} / cache ${lib.fmt(t.cache_read_input_tokens)}` +
         ` | ${s.last.requests} 请求 | side ${lib.fmt(s.last.side_tokens)}` +
+        (s.last.cost_covered ? ` | ≈${lib.fmtCost(s.last.cost_usd)}` : '') +
         ` | ${lib.fmtDuration(s.last.duration_seconds)}`,
     );
   } else {
@@ -127,7 +128,9 @@ function cmdReport(opts) {
     console.log(
       `[${r.end_time}] total ${lib.fmt(r.total_tokens)}` +
         ` | in ${lib.fmt(t.input_tokens)} / out ${lib.fmt(t.output_tokens)} / cache ${lib.fmt(t.cache_read_input_tokens)}` +
-        ` | ${r.requests} 请求 | side ${lib.fmt(r.side_tokens)} | ${lib.fmtDuration(r.duration_seconds)}`,
+        ` | ${r.requests} 请求 | side ${lib.fmt(r.side_tokens)}` +
+        (r.cost_covered ? ` | ≈${lib.fmtCost(r.cost_usd)}` : '') +
+        ` | ${lib.fmtDuration(r.duration_seconds)}`,
     );
   }
 }

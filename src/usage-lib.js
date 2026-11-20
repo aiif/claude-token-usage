@@ -20,6 +20,72 @@ const CATEGORIES = [
   'cache_read_input_tokens',
 ];
 
+/**
+ * Cache schema. Bump this when the parser changes how it counts tokens, so a
+ * cache written by an older parser can never pin an outdated total.
+ */
+const CACHE_VERSION = 2;
+
+/**
+ * Official DeepSeek list prices, USD per million tokens (peak rate).
+ * Source: https://api-docs.deepseek.com/quick_start/pricing
+ *
+ * Off-peak is 50% of peak. Peak is Monday-Friday 01:00-04:00 and 06:00-10:00
+ * UTC (09:00-12:00 and 14:00-18:00 Beijing), excluding Chinese public
+ * holidays. The holiday calendar is not modelled here; holidays are priced
+ * at the peak rate, which can only over-estimate.
+ *
+ * DeepSeek has no separate cache-write fee: the first, uncached input is
+ * billed at the cache-miss input rate.
+ */
+const PRICING = [
+  {
+    name: 'DeepSeek-V4.1 Flash',
+    match: /^deepseek-v4\.1-flash(?:$|-)/,
+    peak: { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0.3 },
+  },
+  {
+    // `deepseek-flash` is the current API id; the v4-flash ids are retired
+    // aliases but are still billed at the Flash rate.
+    name: 'DeepSeek Flash',
+    match: /^deepseek-(?:v4-)?flash(?:$|-)/,
+    peak: { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0.3 },
+  },
+  {
+    name: 'DeepSeek-V4 Pro',
+    match: /^deepseek-v4-pro(?:$|-)/,
+    peak: { input: 1.32, output: 3.96, cacheRead: 0.044, cacheWrite: 1.32 },
+  },
+];
+
+function pricingFor(model) {
+  const id = String(model || '').toLowerCase();
+  if (!id) return null;
+  return PRICING.find((row) => row.match.test(id)) || null;
+}
+
+/** True during DeepSeek's peak window; weekends are always off-peak. */
+function isPeakTime(timestamp) {
+  const d = new Date(timestamp);
+  if (Number.isNaN(d.getTime())) return true; // unknown time: assume peak
+  const day = d.getUTCDay();
+  if (day === 0 || day === 6) return false;
+  const hour = d.getUTCHours() + d.getUTCMinutes() / 60;
+  return (hour >= 1 && hour < 4) || (hour >= 6 && hour < 10);
+}
+
+function costOfUsage(usage, price, peak) {
+  const multiplier = peak ? 1 : 0.5;
+  return (
+    (multiplier *
+      ((Number(usage.input_tokens) || 0) * price.input +
+        (Number(usage.output_tokens) || 0) * price.output +
+        (Number(usage.cache_read_input_tokens) || 0) * price.cacheRead +
+        (Number(usage.cache_creation_input_tokens) || 0) * price.cacheWrite)) /
+    1e6
+  );
+}
+
 function getClaudeDir() {
   return process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 }
@@ -74,6 +140,13 @@ function fmt(n) {
   return String(n);
 }
 
+function fmtCost(usd) {
+  const n = Number(usd) || 0;
+  if (n <= 0) return '$0';
+  const digits = n < 0.01 ? 4 : n < 0.1 ? 3 : 2;
+  return `$${n.toFixed(digits)}`;
+}
+
 function fmtDuration(seconds) {
   seconds = Math.round(Number(seconds) || 0);
   if (seconds <= 0) return '--';
@@ -95,6 +168,9 @@ function parseTranscript(transcriptPath) {
     models: [],
     firstTs: null,
     lastTs: null,
+    costUsd: 0,
+    costCovered: false,
+    costUnpricedModels: [],
   };
   if (!transcriptPath || !fs.existsSync(transcriptPath)) return result;
 
@@ -105,7 +181,17 @@ function parseTranscript(transcriptPath) {
     return result;
   }
 
+  // Claude Code writes one transcript entry per streamed content block
+  // (thinking, text, tool_use), and every entry repeats the same
+  // message.usage for the same message id. Counting entries would multiply
+  // one API response by the number of blocks, so group by message id and keep
+  // the largest value seen for each category.
+  const messages = new Map();
+  let lastRecord = null;
+  let lineNumber = 0;
+
   for (const line of text.split(/\r?\n/)) {
+    lineNumber += 1;
     if (!line.trim()) continue;
     let entry;
     try {
@@ -117,28 +203,85 @@ function parseTranscript(transcriptPath) {
     const usage = msg.usage || entry.usage;
     if (!usage) continue;
 
-    result.requests += 1;
-    let entryTotal = 0;
+    if (entry.timestamp) {
+      if (!result.firstTs || entry.timestamp < result.firstTs) result.firstTs = entry.timestamp;
+      if (!result.lastTs || entry.timestamp > result.lastTs) result.lastTs = entry.timestamp;
+    }
+
+    // Old transcripts may not carry a message id or uuid; fall back to a
+    // synthetic per-entry key so their usage is still counted (just not
+    // de-duplicated).
+    const key = msg.id || entry.uuid || `__line_${lineNumber}`;
+    let record = messages.get(key);
+    if (!record) {
+      record = {
+        key,
+        model: msg.model || '',
+        timestamp: entry.timestamp || '',
+        lastTimestamp: entry.timestamp || '',
+        isSidechain: Boolean(entry.isSidechain),
+        usage: Object.fromEntries(CATEGORIES.map((k) => [k, 0])),
+        context: 0,
+      };
+      messages.set(key, record);
+    }
     for (const k of CATEGORIES) {
       const v = Number(usage[k]) || 0;
-      result.totals[k] += v;
-      entryTotal += v;
+      if (v > record.usage[k]) record.usage[k] = v;
     }
-    if (entry.isSidechain) {
-      result.sideRequests += 1;
-      result.sideTokens += entryTotal;
+    if (entry.isSidechain) record.isSidechain = true;
+    if (!record.model && msg.model) record.model = msg.model;
+    if (entry.timestamp) {
+      if (!record.timestamp || entry.timestamp < record.timestamp) record.timestamp = entry.timestamp;
+      if (!record.lastTimestamp || entry.timestamp > record.lastTimestamp) {
+        record.lastTimestamp = entry.timestamp;
+      }
     }
     const context =
       (Number(usage.input_tokens) || 0) +
       (Number(usage.cache_read_input_tokens) || 0) +
       (Number(usage.cache_creation_input_tokens) || 0);
-    if (context) result.lastContext = context;
-    if (msg.model && !result.models.includes(msg.model)) result.models.push(msg.model);
-    if (entry.timestamp) {
-      if (!result.firstTs || entry.timestamp < result.firstTs) result.firstTs = entry.timestamp;
-      if (!result.lastTs || entry.timestamp > result.lastTs) result.lastTs = entry.timestamp;
+    if (context) record.context = context;
+    if (!lastRecord || (record.lastTimestamp || '') >= (lastRecord.lastTimestamp || '')) {
+      lastRecord = record;
     }
   }
+
+  const records = [...messages.values()];
+  const unpricedModels = new Set();
+  let pricedCount = 0;
+  let unpricedCount = 0;
+  let costUsd = 0;
+
+  result.requests = records.length;
+  result.models = [];
+  for (const record of records) {
+    let entryTotal = 0;
+    for (const k of CATEGORIES) {
+      const v = record.usage[k];
+      result.totals[k] += v;
+      entryTotal += v;
+    }
+    if (record.isSidechain) {
+      result.sideRequests += 1;
+      result.sideTokens += entryTotal;
+    }
+    if (record.model && !result.models.includes(record.model)) result.models.push(record.model);
+
+    const price = pricingFor(record.model);
+    if (price) {
+      pricedCount += 1;
+      costUsd += costOfUsage(record.usage, price.peak, isPeakTime(record.timestamp));
+    } else {
+      unpricedCount += 1;
+      if (record.model) unpricedModels.add(record.model);
+    }
+  }
+
+  result.costUsd = costUsd;
+  result.costCovered = unpricedCount === 0 && pricedCount > 0;
+  result.costUnpricedModels = [...unpricedModels];
+  result.lastContext = lastRecord ? lastRecord.context : 0;
   return result;
 }
 
@@ -149,6 +292,7 @@ function loadCache(claudeDir) {
 function saveCache(claudeDir, sessionId, parsed) {
   try {
     const record = {
+      version: CACHE_VERSION,
       session_id: sessionId || '',
       total: sumTotals(parsed.totals),
       totals: parsed.totals,
@@ -159,6 +303,9 @@ function saveCache(claudeDir, sessionId, parsed) {
       models: parsed.models,
       first_ts: parsed.firstTs,
       last_ts: parsed.lastTs,
+      cost_usd: parsed.costUsd,
+      cost_covered: parsed.costCovered,
+      cost_unpriced_models: parsed.costUnpricedModels,
     };
     writeJson(getPaths(claudeDir).usageCache, record);
   } catch {
@@ -173,7 +320,11 @@ function saveCache(claudeDir, sessionId, parsed) {
 function applyCache(claudeDir, sessionId, parsed, options = {}) {
   const cache = loadCache(claudeDir);
   const parsedTotal = sumTotals(parsed.totals);
-  if (cache.session_id === sessionId && Number(cache.total || 0) > parsedTotal) {
+  if (
+    cache.version === CACHE_VERSION &&
+    cache.session_id === sessionId &&
+    Number(cache.total || 0) > parsedTotal
+  ) {
     return {
       totals: cache.totals || parsed.totals,
       requests: Number(cache.requests || parsed.requests),
@@ -183,6 +334,11 @@ function applyCache(claudeDir, sessionId, parsed, options = {}) {
       models: Array.isArray(cache.models) ? cache.models : parsed.models,
       firstTs: cache.first_ts || parsed.firstTs,
       lastTs: cache.last_ts || parsed.lastTs,
+      costUsd: Number(cache.cost_usd) || 0,
+      costCovered: cache.cost_covered === true,
+      costUnpricedModels: Array.isArray(cache.cost_unpriced_models)
+        ? cache.cost_unpriced_models
+        : [],
     };
   }
   if (parsedTotal > 0 && options.save !== false) saveCache(claudeDir, sessionId, parsed);
@@ -213,8 +369,13 @@ function formatStatus(statusJson, options = {}) {
   if (usage.sideTokens) {
     parts.push(`sub ${fmt(usage.sideTokens)} ${pct(usage.sideTokens, total).toFixed(1)}%`);
   }
-  const cost = Number((statusJson.cost || {}).total_cost_usd) || 0;
-  if (cost > 0) parts.push(`$${cost.toFixed(2)}`);
+  // Price known provider models from their official list price. Fall back to
+  // Claude Code's own estimate when the transcript contains a model this
+  // plugin has no price row for.
+  const cost = usage.costCovered
+    ? Number(usage.costUsd) || 0
+    : Number((statusJson.cost || {}).total_cost_usd) || 0;
+  if (cost > 0) parts.push(fmtCost(cost));
   return parts.join(' | ');
 }
 
@@ -245,6 +406,7 @@ function writeHistory(claudeDir, summary, message) {
       ` | cache_read=${fmt(t.cache_read_input_tokens)} (${p.cache_read_input_tokens.toFixed(2)}%)` +
       ` | cache_create=${fmt(t.cache_creation_input_tokens)}\n` +
       `  requests=${summary.requests} | main=${fmt(summary.main_tokens)}` +
+      ` | cost=${summary.cost_covered ? `≈${fmtCost(summary.cost_usd)}` : '-'}` +
       ` | sidechain_requests=${summary.side_requests} | side_tokens=${fmt(summary.side_tokens)}` +
       ` | last_context=${fmt(summary.last_context)} | duration=${fmtDuration(summary.duration_seconds)}` +
       ` | models=${summary.models.join(',') || '-'} | reason=${summary.reason}\n` +
@@ -290,6 +452,9 @@ function buildSessionSummary(payload, options = {}) {
     last_context: usage.lastContext,
     duration_seconds: duration,
     models: usage.models,
+    cost_usd: usage.costCovered ? Number(usage.costUsd.toFixed(6)) : null,
+    cost_covered: usage.costCovered,
+    cost_unpriced_models: usage.costUnpricedModels,
     transcript_path: payload.transcript_path || '',
   };
 
@@ -299,6 +464,7 @@ function buildSessionSummary(payload, options = {}) {
     ` / out ${fmt(usage.totals.output_tokens)} ${percentages.output_tokens.toFixed(1)}%` +
     ` / cache ${fmt(usage.totals.cache_read_input_tokens)} ${percentages.cache_read_input_tokens.toFixed(1)}%` +
     `｜${usage.requests} 请求` +
+    (usage.costCovered && usage.costUsd > 0 ? `｜≈${fmtCost(usage.costUsd)}` : '') +
     `｜主代理 ${((mainTokens * 100) / total).toFixed(0)}%` +
     (usage.sideTokens ? `（sub ${fmt(usage.sideTokens)}）` : '') +
     (duration ? `｜${fmtDuration(duration)}` : '') +
@@ -543,7 +709,10 @@ module.exports = {
   sumTotals,
   pct,
   fmt,
+  fmtCost,
   fmtDuration,
+  pricingFor,
+  isPeakTime,
   parseTranscript,
   loadCache,
   applyCache,
